@@ -34,9 +34,9 @@ RISK_LEVELS = {
 }
 
 TP_MULTIPLIERS = {
-    "TP1": 1.0,  # Objectif sécurisé (Ratio 1:1)
-    "TP2": 2.0,  # Objectif principal (Ratio 1:2)
-    "TP3": 3.5   # Objectif tendance (Ratio 1:3.5)
+    "TP1": 1.0,  # Ratio 1:1
+    "TP2": 2.0,  # Ratio 1:2
+    "TP3": 3.5   # Ratio 1:3.5
 }
 
 # ─── ÉTAT DU SYSTÈME ────────────────────────────────────────────────────────
@@ -51,22 +51,23 @@ STATE = {
 LOGS = deque(maxlen=150)
 STATE_LOCK = threading.Lock()
 
-# ─── FONCTIONS DE GESTION ───────────────────────────────────────────────────
+# ─── FONCTIONS DE GESTION DU TEMPS (FILTRE WEEK-END) ────────────────────────
 def is_market_open():
     """Vérifie si le marché de l'Or est ouvert (Heure Madagascar UTC+3)"""
     now = datetime.utcnow() + timedelta(hours=3)
-    day = now.weekday()  # 0=Lundi, 4=Vendredi, 5=Samedi, 6=Dimanche
+    day = now.weekday()  # 0=Lundi... 4=Vendredi, 5=Samedi, 6=Dimanche
     hour = now.hour
 
-    # Fermeture : Vendredi à 23h00 (Mada)
+    # Fermeture : Vendredi à 23h00 (Mada Time)
     if day == 4 and hour >= 23: return False
     # Samedi : Toujours fermé
     if day == 5: return False
-    # Dimanche : Fermé jusqu'à 23h00 (Mada)
+    # Dimanche : Fermé jusqu'à 23h00 (Mada Time)
     if day == 6 and hour < 23: return False
     
     return True
 
+# ─── OUTILS DE COMMUNICATION & CALCUL ───────────────────────────────────────
 def send_telegram(msg):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID: return
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -89,11 +90,11 @@ def calculate_atr(candles, period=14):
             tr = max(h - l, abs(h - pc), abs(l - pc))
             tru_ranges.append(tr)
         return sum(tru_ranges) / period
-    except: return 2.5 # Moyenne sécurisée pour XAU/USD
+    except: return 2.5 
 
-# ─── MOTEURS D'ANALYSE (FONDAMENTAL & TECHNIQUE) ───────────────────────────
+# ─── MOTEURS D'ANALYSE (SMC & FONDAMENTAL) ──────────────────────────────────
 def get_fundamental_bias():
-    if not FINNHUB_KEY: return "NEUTRAL", "Clé API manquante"
+    if not FINNHUB_KEY: return "NEUTRAL", "Clé manquante"
     today = datetime.utcnow().strftime('%Y-%m-%d')
     url = f"https://finnhub.io/api/v1/calendar/economic?from={today}&to={today}&token={FINNHUB_KEY}"
     try:
@@ -103,7 +104,6 @@ def get_fundamental_bias():
             if event.get("country") == "USD" and event.get("impact") == "high":
                 act, est = event.get("actual"), event.get("estimate")
                 if act is not None and est is not None:
-                    # Logique Or : USD Fort = Or Baisse | USD Faible = Or Monte
                     if act > est: return "BEARISH_GOLD", event.get("event")
                     elif act < est: return "BULLISH_GOLD", event.get("event")
     except: pass
@@ -116,19 +116,18 @@ def get_smc_analysis():
         if r.get("status") != "ok": return "NEUTRAL", 0, 0, {}
         c = r["values"]
         
-        # 1. Filtre EMA 50 & ATR
-        closes = [float(x["close"]) for x in c[:50]]
-        ema50 = sum(closes) / 50
+        # Filtres EMA & ATR
+        ema50 = sum([float(x["close"]) for x in c[:50]]) / 50
         price = float(c[0]["close"])
         atr = calculate_atr(c)
         
-        # 2. Détection Structure (MSS & FVG)
+        # Détection Structure MSS/FVG
         b0_low, b0_high = float(c[0]["low"]), float(c[0]["high"])
         b2_low, b2_high = float(c[2]["low"]), float(c[2]["high"])
         h_prev = max([float(x["high"]) for x in c[1:11]])
         l_prev = min([float(x["low"]) for x in c[1:11]])
 
-        # LOGIQUE BUY (Bullish MSS + FVG + Prix > EMA50)
+        # LOGIQUE ACHAT
         if b0_low > b2_high and price > h_prev and price > ema50:
             entry = round(b2_high + (b0_low - b2_high) / 2, 2)
             sl = round(entry - (atr * 1.5), 2)
@@ -136,42 +135,42 @@ def get_smc_analysis():
             tps = {k: round(entry + (dist * v), 2) for k, v in TP_MULTIPLIERS.items()}
             return "BULLISH", entry, sl, tps
             
-        # LOGIQUE SELL (Bearish MSS + FVG + Prix < EMA50)
+        # LOGIQUE VENTE
         if b0_high < b2_low and price < l_prev and price < ema50:
             entry = round(b0_high + (b2_low - b0_high) / 2, 2)
             sl = round(entry + (atr * 1.5), 2)
             dist = sl - entry
             tps = {k: round(entry - (dist * v), 2) for k, v in TP_MULTIPLIERS.items()}
             return "BEARISH", entry, sl, tps
-            
-    except Exception as e:
-        log.error(f"Erreur SMC : {e}")
+    except: pass
     return "NEUTRAL", 0, 0, {}
 
 # ─── CORE ENGINE ────────────────────────────────────────────────────────────
 def main_engine():
-    send_telegram("🚀 *TERMINAL Mc ANTHONIO V17.5.1 ACTIVÉ*\nMode: SMC + Multi-TP + Veille Auto\nStatut: Opérationnel ✅")
-    add_log("Moteur lancé avec succès.")
+    # Signal de démarrage immédiat sur Telegram
+    send_telegram("🚀 *TERMINAL Mc ANTHONIO V17.5.1 ACTIVÉ*\nStatut : Opérationnel ✅")
+    add_log("Moteur V17.5.1 initialisé.")
 
     while True:
         try:
+            # VÉRIFICATION WEEK-END
             if not is_market_open():
-                STATE["market_status"] = "CLOSED (WEEKEND)"
-                STATE["current_signal"] = None
-                time.sleep(3600) # Vérification horaire pendant le weekend
+                with STATE_LOCK:
+                    STATE["market_status"] = "CLOSED (WEEKEND)"
+                    STATE["current_signal"] = None
+                time.sleep(1800) # Dort 30 mins
                 continue
             
-            STATE["market_status"] = "OPEN"
+            with STATE_LOCK: STATE["market_status"] = "OPEN"
             now = datetime.utcnow() + timedelta(hours=3)
             
-            # Rapport Matinal
+            # Rapport Matinal en semaine
             if now.hour == 8 and not STATE["daily_check_done"]:
-                send_telegram(f"📅 *RAPPORT VVIP*\nMarché ouvert. Le terminal scanne le XAU/USD.")
+                send_telegram(f"📅 *RAPPORT VVIP*\nLe terminal est en ligne et scanne l'Or.")
                 STATE["daily_check_done"] = True
             if now.hour == 9: STATE["daily_check_done"] = False
 
             with STATE_LOCK:
-                # Analyse
                 bias, event_name = get_fundamental_bias()
                 tech_dir, entry_p, sl_p, tps = get_smc_analysis()
                 
@@ -180,8 +179,7 @@ def main_engine():
                 
                 final_strat = None
                 if bias != "NEUTRAL" and tech_dir != "NEUTRAL":
-                    if (bias == "BULLISH_GOLD" and tech_dir == "BULLISH") or \
-                       (bias == "BEARISH_GOLD" and tech_dir == "BEARISH"):
+                    if (bias == "BULLISH_GOLD" and tech_dir == "BULLISH") or (bias == "BEARISH_GOLD" and tech_dir == "BEARISH"):
                         final_strat = "VVIP_CONFLUENCE"
                 elif tech_dir != "NEUTRAL":
                     final_strat = "SMC_PURE"
@@ -197,24 +195,20 @@ def main_engine():
 
 def trigger_signal(direction, price, sl, tps, strat_key):
     if STATE["current_signal"] and STATE["current_signal"]["entry"] == price: return
-
     config = RISK_LEVELS[strat_key]
     STATE["current_signal"] = {
         "dir": direction, "entry": price, "sl": sl, "tps": tps,
         "type": config["desc"], "pos": config["pos"],
         "time": (datetime.utcnow() + timedelta(hours=3)).strftime("%H:%M")
     }
-    
     msg = (f"🔔 *NOUVEAU SIGNAL VVIP*\n━━━━━━━━━━━━━━━\n"
            f"📈 *Actif* : XAU/USD (Or)\n🎯 *Ordre* : {direction} LIMIT\n💎 *Entrée* : `{price}`\n"
-           f"━━━━━━━━━━━━━━━\n🛑 *STOP LOSS* : `{sl}`\n\n"
-           f"✅ *TP 1* : `{tps['TP1']}`\n✅ *TP 2* : `{tps['TP2']}`\n🚀 *TP 3* : `{tps['TP3']}`\n"
-           f"━━━━━━━━━━━━━━━\n📋 *Gestion* : Ouvrir {config['pos']} positions\n"
-           f"🔥 *Strat* : {config['desc']}\n⏰ *Heure* : {STATE['current_signal']['time']} (Mada)")
+           f"━━━━━━━━━━━━━━━\n🛑 *SL* : `{sl}`\n✅ *TP1* : `{tps['TP1']}`\n✅ *TP2* : `{tps['TP2']}`\n🚀 *TP3* : `{tps['TP3']}`\n"
+           f"━━━━━━━━━━━━━━━\n📋 Ouvrir {config['pos']} positions\n🔥 Strat : {config['desc']}\n⏰ {STATE['current_signal']['time']} (Mada)")
     send_telegram(msg)
-    add_log(f"SIGNAL {direction} envoyé sur Telegram.")
+    add_log(f"SIGNAL {direction} @ {price} envoyé.")
 
-# ─── INTERFACE WEB FLASK ─────────────────────────────────────────────────────
+# ─── INTERFACE DASHBOARD ────────────────────────────────────────────────────
 @app.route('/')
 def index(): return render_template_string(HTML_DASHBOARD)
 
@@ -232,21 +226,21 @@ HTML_DASHBOARD = """
         .container { max-width: 800px; margin: auto; border: 1px solid #f0b429; padding: 20px; border-radius: 10px; }
         h1 { color: #f0b429; text-align: center; }
         .card { background: #161b22; padding: 15px; margin: 10px 0; border-radius: 5px; border-left: 4px solid #f0b429; }
-        .signal { background: #f0b429; color: #000; font-weight: bold; padding: 15px; border-radius: 5px; text-align: center; }
-        .log-box { background: #000; color: #00ff00; height: 180px; overflow-y: scroll; font-family: monospace; font-size: 12px; padding: 10px; border: 1px solid #333; }
+        .signal { background: #f0b429; color: #000; font-weight: bold; padding: 15px; border-radius: 5px; text-align: center; margin-bottom:10px;}
+        .log-box { background: #000; color: #00ff00; height: 200px; overflow-y: scroll; font-size: 12px; padding: 10px; border: 1px solid #333; }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>TERMINAL Mc ANTHONIO VVIP</h1>
-        <div id="status-market" style="text-align:center; font-weight:bold; margin-bottom:10px; color:#f0b429;"></div>
+        <div id="status-market" style="text-align:center; font-weight:bold; margin-bottom:15px; color:#f0b429;">STATUT : ...</div>
         <div id="signal-area"></div>
         <div class="card">
-            <b>Biais Fondamental :</b> <span id="bias-val">Scanning...</span><br>
-            <b>Dernière News :</b> <span id="event-val">N/A</span>
+            <b>Biais Fondamental :</b> <span id="bias-val">-</span><br>
+            <b>Dernière News :</b> <span id="event-val">-</span>
         </div>
-        <div class="log-box" id="logs">Initialisation du système...</div>
-        <p style="text-align:right; font-size:10px;">Dernière synchro : <span id="sync-time">-</span> (Mada Time)</p>
+        <div class="log-box" id="logs">Initialisation...</div>
+        <p style="text-align:right; font-size:10px;">Sync : <span id="sync-time">-</span> (Madagascar)</p>
     </div>
     <script>
         function refresh() {
@@ -257,8 +251,9 @@ HTML_DASHBOARD = """
                 document.getElementById('event-val').innerText = s.last_event_name;
                 document.getElementById('sync-time').innerText = s.last_update;
                 if(s.current_signal) {
-                    document.getElementById('signal-area').innerHTML = `
-                        <div class="signal">🚨 ${s.current_signal.dir} LIMIT @ ${s.current_signal.entry} (ACTIF)</div>`;
+                    document.getElementById('signal-area').innerHTML = `<div class="signal">🚨 ${s.current_signal.dir} LIMIT @ ${s.current_signal.entry} ACTIF 🚨</div>`;
+                } else {
+                    document.getElementById('signal-area').innerHTML = "";
                 }
                 document.getElementById('logs').innerHTML = d.logs.map(l => `[${l.ts}] ${l.msg}`).join('<br>');
             });
