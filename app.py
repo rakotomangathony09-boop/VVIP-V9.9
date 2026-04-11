@@ -1,6 +1,6 @@
 """
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║          SYSTEM Mc ANTHONIO - TERMINAL VVIP FINAL VERSION                    ║
+║          SYSTEM Mc ANTHONIO - TERMINAL VVIP FINAL VERSION (OPTIMIZED)        ║
 ║      SMC/ICT + REAL-TIME ECONOMIC NEWS INTERPRETER (USD/XAU)                 ║
 ║      Optimized for Cent Accounts | Anti-404 Render Architecture             ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
@@ -21,9 +21,15 @@ log = logging.getLogger("Mc_ANTHONIO")
 
 app = Flask(__name__)
 
-# Clés API (Priorité aux Variables d'environnement Render)
+# Clés API
 TWELVE_DATA_KEY = os.environ.get("TWELVE_DATA_KEY", "b88f17842d0e4c46b870a0f7cb20aeb9")
 FINNHUB_KEY     = os.environ.get("FINNHUB_KEY", "") 
+
+# Hiérarchie des News (Poids pour éviter le bruit)
+NEWS_WEIGHTS = {
+    "Non-Farm Payrolls": 3, "CPI": 3, "FOMC": 3, 
+    "Retail Sales": 2, "Unemployment Rate": 2, "ISM": 1
+}
 
 # ─── ÉTAT DU SYSTÈME ────────────────────────────────────────────────────────
 STATE = {
@@ -44,7 +50,6 @@ def add_log(msg):
 
 # ─── 1. MOTEUR FONDAMENTAL (INTERPRÉTATION NEWS) ─────────────────────────────
 def get_economic_interpretation():
-    """Récupère et interprète les chiffres réels publiés (Actual vs Forecast)."""
     if not FINNHUB_KEY:
         return "NEUTRAL", "Clé Finnhub manquante"
 
@@ -55,56 +60,68 @@ def get_economic_interpretation():
         r = requests.get(url, timeout=10).json()
         events = r.get("economicCalendar", [])
         for event in events:
-            # Focus sur l'USD à impact élevé (NFP, CPI, Fed)
+            name = event.get("event", "")
             if event.get("country") == "USD" and event.get("impact") == "high":
+                # Vérification de l'importance réelle de la news
+                weight = sum(v for k, v in NEWS_WEIGHTS.items() if k in name)
+                if weight < 1: continue 
+
                 act = event.get("actual")
                 est = event.get("estimate")
-                name = event.get("event")
                 
                 if act is not None and est is not None:
-                    # Logique : Si Data US > Prévisions -> USD fort -> Or (XAU) baisse
-                    if act > est:
-                        return "BEARISH_GOLD", name
-                    elif act < est:
-                        return "BULLISH_GOLD", name
+                    if act > est: return "BEARISH_GOLD", name
+                    elif act < est: return "BULLISH_GOLD", name
     except Exception as e:
         add_log(f"Erreur API News : {e}")
     return "NEUTRAL", "Aucune news majeure"
 
-# ─── 2. MOTEUR TECHNIQUE SMC/ICT ─────────────────────────────────────────────
+# ─── 2. MOTEUR TECHNIQUE SMC/ICT (FVG & MSS) ─────────────────────────────────
 def get_technical_analysis():
-    """Analyse SMC réelle via Twelve Data (Judas Swing & MSS)."""
-    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=10&apikey={TWELVE_DATA_KEY}"
+    # On récupère 20 bougies pour analyser la structure et les trous de liquidité
+    url = f"https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=20&apikey={TWELVE_DATA_KEY}"
     try:
         r = requests.get(url, timeout=10).json()
-        if r.get("status") != "ok": return None
+        if r.get("status") != "ok": 
+            add_log(f"TwelveData Error: {r.get('message')}")
+            return None
         
-        candles = r["values"]
-        c = float(candles[0]["close"])
-        h_prev = max([float(x["high"]) for x in candles[1:5]])
-        l_prev = min([float(x["low"]) for x in candles[1:5]])
+        c = r["values"] # Ordre: [0] est le plus récent
         
-        # Détection MSS (Market Structure Shift)
-        if c > h_prev: return "BULLISH"
-        if c < l_prev: return "BEARISH"
-    except: return None
+        # --- A. Détection du Fair Value Gap (FVG) ---
+        # Un FVG Bullish est un vide entre le High de i-2 et le Low de i
+        b0_low, b0_high = float(c[0]["low"]), float(c[0]["high"])
+        b2_low, b2_high = float(c[2]["low"]), float(c[2]["high"])
+        
+        fvg_bullish = b0_low > b2_high
+        fvg_bearish = b0_high < b2_low
+        
+        # --- B. Market Structure Shift (MSS) ---
+        last_close = float(c[0]["close"])
+        h_prev = max([float(x["high"]) for x in c[1:10]])
+        l_prev = min([float(x["low"]) for x in c[1:10]])
+        
+        if last_close > h_prev and fvg_bullish: return "BULLISH"
+        if last_close < l_prev and fvg_bearish: return "BEARISH"
+        
+    except Exception as e: 
+        add_log(f"Erreur Technique: {e}")
+        return None
     return "NEUTRAL"
 
 # ─── 3. SYNERGIE & GÉNÉRATION DE SIGNAL ──────────────────────────────────────
 def trading_logic_main():
-    add_log("Moteur Mc ANTHONIO VVIP activé.")
+    add_log("Moteur Mc ANTHONIO VVIP V15 Activé.")
     while True:
         try:
             with STATE_LOCK:
-                # Étape 1 : Fondamental
                 bias, event = get_economic_interpretation()
                 STATE["fundamental_bias"] = bias
                 STATE["last_event_name"] = event
                 
-                # Étape 2 : Technique
                 tech = get_technical_analysis()
                 
-                # Étape 3 : Confluence (Le trade n'est pris que si News + Technique concordent)
+                # Confluence News + SMC (MSS + FVG)
                 if bias == "BULLISH_GOLD" and tech == "BULLISH":
                     generate_signal("BUY")
                 elif bias == "BEARISH_GOLD" and tech == "BEARISH":
@@ -114,20 +131,18 @@ def trading_logic_main():
         except Exception as e:
             add_log(f"Erreur Cycle : {e}")
         
-        time.sleep(60) # Scan chaque minute pour les news
+        time.sleep(60) 
 
 def generate_signal(direction):
-    # Prix actuel simulé par la dernière analyse pour l'exemple
-    # Dans un cas réel, on reprend le 'close' de l'API
     STATE["current_signal"] = {
         "dir": direction,
-        "type": "NEWS_SMC_CONFLUENCE",
+        "type": "SMC/ICT + NEWS",
         "time": (datetime.utcnow() + timedelta(hours=3)).strftime("%H:%M"),
         "status": "ACTIVE"
     }
-    add_log(f"🚨 SIGNAL CONFIRMÉ : {direction} (News + SMC)")
+    add_log(f"🚨 SIGNAL CONFIRMÉ : {direction} (Confluence V15)")
 
-# ─── 4. INTERFACE WEB & API ──────────────────────────────────────────────────
+# ─── 4. INTERFACE WEB ────────────────────────────────────────────────────────
 @app.route('/')
 def dashboard():
     return render_template_string(HTML_UI)
@@ -156,26 +171,16 @@ HTML_UI = """
 </head>
 <body>
     <div class="terminal">
-        <h1>Mc ANTHONIO VVIP V14.1</h1>
-        <p><i>Intelligence Fondamentale & Stratégie SMC</i></p>
-        
+        <h1>Mc ANTHONIO VVIP V15.0</h1>
+        <p><i>SMC Core & Economic Intelligence</i></p>
         <div id="signal-container"></div>
-
         <div class="status-grid">
-            <div class="stat-card">
-                <b>Biais News (USD)</b><br>
-                <span id="bias-val">-</span>
-            </div>
-            <div class="stat-card">
-                <b>Dernier Événement</b><br>
-                <span id="event-val" style="color:#fff">-</span>
-            </div>
+            <div class="stat-card"><b>Biais Fondamental</b><br><span id="bias-val">-</span></div>
+            <div class="stat-card"><b>News Détectée</b><br><span id="event-val" style="color:#fff">-</span></div>
         </div>
-
-        <div class="log-box" id="log-display">Initialisation du flux...</div>
+        <div class="log-box" id="log-display">Initialisation...</div>
         <p style="font-size:10px; color:#586069; margin-top:10px;">Dernière mise à jour : <span id="time-val">-</span></p>
     </div>
-
     <script>
         function update() {
             fetch('/api/state').then(r => r.json()).then(data => {
@@ -184,14 +189,12 @@ HTML_UI = """
                 document.getElementById('bias-val').className = s.fundamental_bias;
                 document.getElementById('event-val').innerText = s.last_event_name;
                 document.getElementById('time-val').innerText = s.last_update;
-                
                 if(s.current_signal) {
                     document.getElementById('signal-container').innerHTML = `
                         <div class="signal-alert">
-                            ALERTE : ${s.current_signal.dir} XAUUSD DÉTECTÉ (${s.current_signal.time})
+                            STRATÉGIE V15 : ${s.current_signal.dir} XAU/USD (${s.current_signal.time})
                         </div>`;
                 }
-                
                 const logs = document.getElementById('log-display');
                 logs.innerHTML = data.logs.map(l => `[${l.ts}] ${l.msg}`).join('<br>');
             });
@@ -203,8 +206,6 @@ HTML_UI = """
 """
 
 if __name__ == "__main__":
-    # Lancement du moteur de trading dans un thread séparé
     threading.Thread(target=trading_logic_main, daemon=True).start()
-    # Lancement du serveur Web Flask
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
