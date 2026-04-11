@@ -570,4 +570,4 @@ def run_analysis_cycle():
             STATE["current_signal"] = signal
             STATE["last_signal_time"] = time.time()
 
-        add_log(f"🚨 NEW SIGNAL: {best_dir} XAUUSD @ {signal['entry']} | Lot: {signal['lot_size']} | Prob:
+        add_log(f"🚨 NEW SIGNAL: {best_dir} XAUUSD @ {signal['entry']} | Lot: {signal['lot_size']} | Prob: {signal['probability']}%")
